@@ -385,7 +385,7 @@ const op=async(mode,f)=>{const d=await dbp;if(!d)return null;return new Promise(
 const save=p=>{if(!all.includes(p))all.unshift(p);return op('readwrite',s=>s.put(p))};
 
 // Gemini вместо Claude: имена участников заменяются перед отправкой и возвращаются в ответе
-let usedM='',names=[],spent=0,lite=true;const WAIT=[100000,40000];
+let usedM='',names=[],spent=0,lv=0;const LV={gemini:['minimal','low',null],claude:['low',null,null],gpt:['none','low',null]};const WAIT=[100000,40000];
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k)||'':v===null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{return''}};
 let key='';
 function masker(){
@@ -396,7 +396,7 @@ function masker(){
 }
 const LT='gemini-3.5-flash-lite';
 const PROV={
-  gemini:{n:'Gemini',url:'aistudio.google.com/apikey',info:'Бесплатно с дневным лимитом. Ключ: ',models:[['auto','Авто: сначала умные модели, потом Flash-Lite'],[LT,'Только Flash-Lite: много ответов, но проще']]},
+  gemini:{n:'Gemini',url:'aistudio.google.com/apikey',info:'Бесплатно с дневным лимитом. Ключ: ',models:[['auto','Авто: сначала умные модели, потом Flash-Lite'],[LT,'Быстро: только Flash-Lite, проще']]},
   claude:{n:'Claude',url:'platform.claude.com/settings/keys',info:'Оплата за ответы, баланс API отдельный от подписки Claude. Ключ: ',models:[['claude-sonnet-5-6','Sonnet 5.6: около 1 цента'],['claude-haiku-5-5','Haiku 5.5: дешевле, но проще'],['claude-opus-5-6','Opus 5.6: около 2 центов']]},
   gpt:{n:'GPT',url:'platform.openai.com/api-keys',info:'Оплата за ответы, баланс API отдельный от подписки ChatGPT. Ключ: ',models:[['gpt-6.2-sol','GPT-6.2 Sol: около 1 цента'],['gpt-6.1-terra','GPT-6.1 Terra: вдвое дешевле'],['gpt-6-luna','GPT-6 Luna: дешевле, но проще']]}};
 let prov=PROV[ls('prov')]?ls('prov'):'gemini';
@@ -404,28 +404,28 @@ const keyOf=p=>ls('key:'+p)||(p==='gemini'?ls('gkey'):''),modelOf=p=>{const m=ls
 // у каждого сервиса свой формат запроса и ответа
 const API={
   gemini:(m,ms,json,low)=>({url:`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,h:{'x-goog-api-key':key},
-    b:{contents:ms.map(x=>({role:x.role==='user'?'user':'model',parts:[{text:x.content}]})),generationConfig:{...(json?{responseMimeType:'application/json'}:{}),...(low?{thinkingConfig:{thinkingLevel:'low'}}:{})}},
+    b:{contents:ms.map(x=>({role:x.role==='user'?'user':'model',parts:[{text:x.content}]})),generationConfig:{...(json?{responseMimeType:'application/json'}:{}),...(low?{thinkingConfig:{thinkingLevel:low}}:{})}},
     out:d=>[(d.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join(''),d.usageMetadata?.totalTokenCount]}),
   claude:(m,ms,json,low)=>{const sys=ms.length>1;return{url:'https://api.anthropic.com/v1/messages',h:{'x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-    b:{model:m,max_tokens:low?3000:12000,...(sys?{system:[{type:'text',text:ms[0].content,cache_control:{type:'ephemeral'}}]}:{}),messages:(sys?ms.slice(ms[2]?.role==='user'?2:1):ms).map(x=>({role:x.role,content:x.content})),...(low?{output_config:{effort:'low'}}:{})},
+    b:{model:m,max_tokens:low?3000:12000,...(sys?{system:[{type:'text',text:ms[0].content,cache_control:{type:'ephemeral'}}]}:{}),messages:(sys?ms.slice(ms[2]?.role==='user'?2:1):ms).map(x=>({role:x.role,content:x.content})),...(low?{output_config:{effort:low}}:{})},
     out:d=>[(d.content||[]).filter(x=>x.type==='text').map(x=>x.text).join(''),(d.usage?.input_tokens||0)+(d.usage?.cache_read_input_tokens||0)+(d.usage?.cache_creation_input_tokens||0)+(d.usage?.output_tokens||0)]}},
   gpt:(m,ms,json,low)=>({url:'https://api.openai.com/v1/chat/completions',h:{Authorization:'Bearer '+key},
-    b:{model:m,messages:ms.map((x,i)=>({role:i===0&&ms.length>1?'system':x.role,content:x.content})),...(json?{response_format:{type:'json_object'}}:{}),...(low?{reasoning_effort:'low'}:{})},
+    b:{model:m,messages:ms.map((x,i)=>({role:i===0&&ms.length>1?'system':x.role,content:x.content})),...(json?{response_format:{type:'json_object'}}:{}),...(low?{reasoning_effort:low}:{})},
     out:d=>[d.choices?.[0]?.message?.content||'',d.usage?.total_tokens]})};
 async function gem(input,o,json){
   const k=masker(),chat=Array.isArray(input),ms=(chat?input:[{role:'user',content:input}]).map(m=>({role:m.role,content:k.hide(m.content)})),pv=prov,N=PROV[pv].n,pick=modelOf(pv);
   let list=[pick];if(pv==='gemini'){const all=chat&&pick===LT?[LT]:['gemini-3.8-flash','gemini-3.6-flash',LT],free=all.filter(m=>!(+ls('cool:'+m)>Date.now()));list=free.length?free:[LT]}
   let bad;
   for(let i=0;i<list.length;i++){
-    const m=list[i],low=lite&&(chat||!json),q=API[pv](m,ms,json,low);let r,d,late=false;
-    const own=new AbortController,cut=()=>own.abort();o?.signal?.addEventListener('abort',cut);if(o?.signal?.aborted)cut();const tm=setTimeout(()=>{late=true;cut()},WAIT[json&&!chat?0:1]);
+    const m=list[i],low=chat||!json?LV[pv][chat?lv:Math.max(lv,pv==='claude'?0:1)]:null,quick=chat&&pv==='gemini'&&i<list.length-1,t1=Date.now(),q=API[pv](m,ms,json,low);let r,d,late=false;
+    const own=new AbortController,cut=()=>own.abort();o?.signal?.addEventListener('abort',cut);if(o?.signal?.aborted)cut();const tm=setTimeout(()=>{late=true;cut()},quick?6000:WAIT[json&&!chat?0:1]);
     try{r=await fetch(q.url,{method:'POST',signal:own.signal,headers:{'Content-Type':'application/json',...q.h},body:JSON.stringify(q.b)});
       d=await r.json().catch(e=>{if(own.signal.aborted)throw e;return{}})}
-    catch(e){if(o?.signal?.aborted)throw e;if(late){bad='late';continue}throw{say:`Связь с ${N} оборвалась. Не сворачивай приложение во время запроса, проверь интернет и VPN и попробуй ещё раз.`}}
+    catch(e){if(o?.signal?.aborted)throw e;if(late){bad='late';if(quick){ls('cool:'+m,String(Date.now()+600000));i=list.length-2}continue}throw{say:`Связь с ${N} оборвалась. Не сворачивай приложение во время запроса, проверь интернет и VPN и попробуй ещё раз.`}}
     finally{clearTimeout(tm);o?.signal?.removeEventListener('abort',cut)}
     if(r.ok){const[t,n]=q.out(d);spent=n||0;usedM=m;if(t.trim())return k.back(t.trim(),json);throw{say:`${N} не стал отвечать на это сообщение. Попробуй сформулировать иначе.`}}
     bad=r.status;const t=d.error?.message||'';
-    if(bad===400&&low&&/think|effort|output_config/i.test(t)){lite=false;i--;continue}
+    if(bad===400&&low&&lv<2&&/think|effort|output_config|reasoning/i.test(t)){lv++;i--;continue}
     if(/credit|billing|insufficient_quota|balance/i.test(t+(d.error?.code||'')+(d.error?.type||''))&&pv!=='gemini')throw{say:`На балансе ${N} нет денег. Пополни его в кабинете или переключись на Gemini.`};
     if(bad===401||bad===403||/api.?key/i.test(t))throw{say:`${N} не принял ключ. Проверь его на главном экране, в «ИИ и ключ».`};
     if(/location|country|region/i.test(t))throw{say:`${N} недоступен в твоём регионе. Если включён VPN, выключи его.`};
@@ -442,7 +442,7 @@ const keyUi=first=>{
   $('keyState').textContent=v.n+(key?', сохранён':', не добавлен');if(first)$('keyBox').open=!key;$('key').value='';$('key').placeholder=key?'Ключ сохранён':'Вставь ключ '+v.n;
   $('provInfo').innerHTML=esc(v.info)+`<a href="https://${v.url}" target="_blank" rel="noopener">${v.url}</a>`;
 };
-$('prov').onchange=e=>{ls('prov',prov=e.target.value);lite=true;keyUi()};
+$('prov').onchange=e=>{ls('prov',prov=e.target.value);lv=0;keyUi()};
 $('model').onchange=e=>ls('model:'+prov,e.target.value);
 $('keySave').onclick=()=>{const v=$('key').value.trim();if(v)ls('key:'+prov,v);ls('model:'+prov,$('model').value);keyUi(true)};
 $('keyDel').onclick=()=>{ls('key:'+prov,null);if(prov==='gemini')ls('gkey',null);keyUi(true)};keyUi(true);
@@ -711,10 +711,10 @@ async function reply(first){
     for(const x of h.slice(b,e)){const r=x.r==='u'?'user':'assistant',l=ms[ms.length-1];if(l.role===r)l.content+='\n'+x.t;else ms.push({role:r,content:x.t})}
     const now=hints(last,h.slice(0,b))+worn()+(first?'Собеседник молчит. Напиши ему первым, как обычно начинаешь разговор, на одну из своих обычных тем.':'Собеседник сейчас пишет:\n'+last),l=ms[ms.length-1];if(l.role==='user')l.content+='\n'+now;else ms.push({role:'user',content:now});
     const S=meOf(p),mn=S?p.pairs.filter(x=>S.has(low(whoOf(x,p)))):[],f=shape(mn.length>=30?mn:p.pairs),tail=ms[ms.length-1];
-    tail.content+=`\n\nОтветь по шагам:\n1. Пойми, о чём речь именно в этом разговоре и чего от тебя ждут. Учти, что уже сказано выше.\n2. Реши, что Ц ответил бы по сути. Прямо на последние слова, без новых тем ни с того ни с сего.\n3. Запиши это своими словами в его манере: ${f.n===1?'одно сообщение':'не больше '+f.n+' сообщений, и только если мысль сама делится'}, обычно около ${f.len} символов, не длиннее ${f.max}. Каждое понятно само и продолжает предыдущее.\nВерни JSON: {"понял":"до 12 слов","суть":"ответ обычным языком, до 15 слов","msgs":["сообщение"]}`;
+    tail.content+=`\n\nОтветь по шагам:\n1. Пойми, о чём речь именно в этом разговоре и чего от тебя ждут. Учти, что уже сказано выше.\n2. Реши, что Ц ответил бы по сути. Прямо на последние слова, без новых тем ни с того ни с сего.\n3. Запиши это своими словами в его манере: ${f.n===1?'одно сообщение':'не больше '+f.n+' сообщений, и только если мысль сама делится'}, обычно около ${f.len} символов, не длиннее ${f.max}. Каждое понятно само и продолжает предыдущее.\nВерни JSON: {"суть":"что ответить, до 8 слов","msgs":["сообщение"]}`;
     const get=async()=>{const v=await s.chat(ms,{signal:ctl.signal});spentAll+=spent;return v.flatMap(x=>String(x).split(/\n| \/ /)).map(x=>x.replace(/^→?Ц:\s*/,'').trim()).filter(Boolean)};
     let spentAll=0,l2=await get();const out=l2[0]?.startsWith('[ИИ]');
-    if(!out){const c=copied(p.pairs,l2);if(c.length&&c.length*2>=l2.length){tail.content+=`\nЭти фразы дословно взяты из старой переписки, их нельзя: ${c.map(x=>'«'+x+'»').join(', ')}. Ответь заново на последние слова собеседника.`;const b2=await get();if(b2.length){const c2=copied(p.pairs,b2),ok=b2.filter(x=>!c2.includes(x));l2=ok.length?ok:b2}}}
+    if(!out){const c=copied(p.pairs,l2);if(c.length&&c.length<l2.length)l2=l2.filter(x=>!c.includes(x));else if(c.length){tail.content+=`\nЭти фразы дословно взяты из старой переписки, их нельзя: ${c.map(x=>'«'+x+'»').join(', ')}. Ответь заново на последние слова собеседника.`;const b2=await get();if(b2.length){const c2=copied(p.pairs,b2),ok=b2.filter(x=>!c2.includes(x));l2=ok.length?ok:b2}}}
     const t=(l2[0]?.startsWith('[ИИ]')?l2:l2.slice(0,f.n)).join('\n');spent=spentAll;
     if(!t)throw 0;p.hist.push({r:t.startsWith('[ИИ]')?'n':'a',t});p.last=usedM;p.use={n:(p.use?.n||0)+1,t:(p.use?.t||0)+spent};
   }catch(e){if(!ctl.signal.aborted)p.hist.push({r:'n',t:why(e)})}
@@ -722,7 +722,7 @@ async function reply(first){
 }
 // несколько сообщений подряд уходят одним запросом
 let timer=0,due=null;
-const arm=()=>{clearTimeout(timer);due=P;timer=setTimeout(()=>{const p=due;due=null;if(p&&p===P&&view==='chat'&&!busy)reply()},$('msg').value.trim()?4000:1400)};
+const arm=()=>{clearTimeout(timer);due=P;timer=setTimeout(()=>{const p=due;due=null;if(p&&p===P&&view==='chat'&&!busy)reply()},$('msg').value.trim()?2200:500)};
 $('send').onsubmit=e=>{e.preventDefault();const t=$('msg').value.trim();if(!t||$('sendB').disabled)return;P.hist.push({r:'u',t});$('msg').value='';save(P);log();arm()};
 $('msg').addEventListener('input',()=>{if(due)arm()});
 $('msg').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();$('send').requestSubmit()}};
